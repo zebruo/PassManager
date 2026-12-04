@@ -19,6 +19,7 @@ import string
 import unicodedata
 import sys
 import platform
+from collections import Counter, namedtuple
 
 # --- NOUVELLE FONCTION POUR TROUVER LE CHEMIN SÉCURISÉ DE LA DB ---
 def get_db_path(db_name="passwords.db", app_name="PassManager"):
@@ -55,10 +56,39 @@ except ImportError:
 ctk.set_appearance_mode("dark")
 ctk.set_default_color_theme("blue")
 
-APP_VERSION = "1.0.5"
-APP_DATE = "18/11/2026"
+APP_VERSION = "1.0.6"
+APP_DATE = "04/12/2026"
 
 AUTO_LOGOUT_TIME = 60 * 60
+
+# Textes et événements réutilisés
+CLICK_EVENT = "<Button-1>"
+TITLE_SUCCESS = "Succès"
+TITLE_CHANGE_MASTER = "Changer le Mot de Passe Maître"
+LABEL_SHOW_ALL = "Afficher tous les MdP"
+
+# Boîtes de dialogue qui attendent leurs arguments sous forme nommée
+SIMPLE_DIALOGS = (
+    simpledialog.askstring,
+    simpledialog.askinteger,
+    simpledialog.askfloat,
+)
+FILE_DIALOGS = (
+    filedialog.asksaveasfilename,
+    filedialog.askopenfilename,
+    filedialog.askdirectory,
+)
+
+# Colonnes d'un format d'import CSV
+CsvFormat = namedtuple("CsvFormat", "label site_col user_col secret_col note_col type_col")
+
+# Noms de famille possibles de Font Awesome
+FA_FAMILIES = (
+    "Font Awesome 6 Free Solid",
+    "Font Awesome 5 Free Solid",
+    "Font Awesome 6 Free",
+    "Font Awesome 5 Free",
+)
 
 PALETTE = {
     "PRIMARY_FG": "#3B81A1",
@@ -537,18 +567,10 @@ class PassManagerApp(ctk.CTk):
 
     def _load_fa_font(self, size=13):
         """Charge Font Awesome Free Solid. Cherche d'abord dans les polices système, puis dans le dossier de l'app."""
-        from tkinter import font as tkfont
-        fa_families = [
-            "Font Awesome 6 Free Solid",
-            "Font Awesome 5 Free Solid",
-            "Font Awesome 6 Free",
-            "Font Awesome 5 Free",
-        ]
         # Chercher une version déjà installée
-        available = tkfont.families()
-        for name in fa_families:
-            if name in available:
-                return ctk.CTkFont(family=name, size=size, weight="normal")
+        font = self._find_fa_font(size)
+        if font is not None or platform.system() != "Windows":
+            return font
 
         # Sinon, charger depuis un fichier TTF local
         if getattr(sys, 'frozen', False):
@@ -557,19 +579,32 @@ class PassManagerApp(ctk.CTk):
             base = os.path.dirname(os.path.abspath(__file__))
         for ttf in ("fa-solid-900.ttf", "Font Awesome 6 Free-Solid-900.otf", "Font Awesome 5 Free-Solid-900.otf"):
             fa_file = os.path.join(base, ttf)
-            if os.path.exists(fa_file) and platform.system() == "Windows":
-                try:
-                    import ctypes
-                    ctypes.windll.gdi32.AddFontResourceExW(fa_file, 0x10, 0)
-                    ctypes.windll.user32.SendMessageW(0xFFFF, 0x001D, 0, 0)
-                    # Forcer tkinter à recharger la liste des polices
-                    self.update_idletasks()
-                    for name in fa_families:
-                        if name in tkfont.families():
-                            return ctk.CTkFont(family=name, size=size, weight="normal")
-                except Exception:
-                    pass
+            if os.path.exists(fa_file):
+                font = self._register_fa_font(fa_file, size)
+                if font is not None:
+                    return font
         return None
+
+    def _find_fa_font(self, size):
+        """Retourne la police Font Awesome si tkinter la connaît, sinon None."""
+        from tkinter import font as tkfont
+        available = tkfont.families()
+        for name in FA_FAMILIES:
+            if name in available:
+                return ctk.CTkFont(family=name, size=size, weight="normal")
+        return None
+
+    def _register_fa_font(self, fa_file, size):
+        """Enregistre un fichier de police auprès de Windows, puis retourne la police ou None."""
+        try:
+            import ctypes
+            ctypes.windll.gdi32.AddFontResourceExW(fa_file, 0x10, 0)
+            ctypes.windll.user32.SendMessageW(0xFFFF, 0x001D, 0, 0)
+            # Forcer tkinter à recharger la liste des polices
+            self.update_idletasks()
+            return self._find_fa_font(size)
+        except Exception:
+            return None
 
     def _icon(self, name):
         """Retourne le caractère FA ou le texte de fallback pour une icône."""
@@ -582,39 +617,9 @@ class PassManagerApp(ctk.CTk):
         self.attributes("-topmost", True)
         self.update()
 
-        simple_dialogs = (
-            simpledialog.askstring,
-            simpledialog.askinteger,
-            simpledialog.askfloat,
-        )
-        file_dialogs = (
-            filedialog.asksaveasfilename,
-            filedialog.askopenfilename,
-            filedialog.askdirectory,
-        )
-
         try:
-            if "parent" not in kwargs:
-                kwargs["parent"] = self
-
-            if func in simple_dialogs:
-                if "title" not in kwargs:
-                    kwargs["title"] = title
-                if message is not None and "prompt" not in kwargs:
-                    kwargs["prompt"] = message
-                result = func(**kwargs)
-
-            elif func in file_dialogs:
-                if "title" not in kwargs:
-                    kwargs["title"] = title
-                result = func(**kwargs)
-
-            elif message is not None:
-                result = func(title, message, **kwargs)
-            else:
-                result = func(title, **kwargs)
-
-            return result
+            kwargs.setdefault("parent", self)
+            return self._call_dialog(func, title, message, kwargs)
         except Exception:
             if (
                 func
@@ -627,6 +632,18 @@ class PassManagerApp(ctk.CTk):
             return True
         finally:
             self.attributes("-topmost", False)
+
+    @staticmethod
+    def _call_dialog(func, title, message, kwargs):
+        """Appelle une boîte de dialogue selon la signature qu'elle attend."""
+        if func in SIMPLE_DIALOGS or func in FILE_DIALOGS:
+            kwargs.setdefault("title", title)
+            if func in SIMPLE_DIALOGS and message is not None:
+                kwargs.setdefault("prompt", message)
+            return func(**kwargs)
+        if message is not None:
+            return func(title, message, **kwargs)
+        return func(title, **kwargs)
 
     def _center_toplevel(self, toplevel, width, height):
         """Centre un Toplevel sur la fenêtre principale."""
@@ -697,7 +714,7 @@ class PassManagerApp(ctk.CTk):
             self.form_password_visible = False
 
             self.unbind_all("<Key>")
-            self.unbind_all("<Button-1>")
+            self.unbind_all(CLICK_EVENT)
 
             self.show_login_screen()
 
@@ -770,7 +787,7 @@ class PassManagerApp(ctk.CTk):
         try:
             self.pm.set_master_password(password)
             self._force_dialog_on_top(
-                messagebox.showinfo, "Succès", "Mot de passe maître créé avec succès !"
+                messagebox.showinfo, TITLE_SUCCESS, "Mot de passe maître créé avec succès !"
             )
             self.show_main_app()
         except Exception as e:
@@ -852,7 +869,7 @@ class PassManagerApp(ctk.CTk):
         self.update_activity()
 
         self.bind_all("<Key>", self.update_activity)
-        self.bind_all("<Button-1>", self.update_activity)
+        self.bind_all(CLICK_EVENT, self.update_activity)
 
         header_frame = ctk.CTkFrame(self, height=60, corner_radius=0)
         header_frame.pack(fill="x", padx=0, pady=0)
@@ -1097,7 +1114,7 @@ class PassManagerApp(ctk.CTk):
 
         self.toggle_all_button = ctk.CTkButton(
             search_options_frame,
-            text="Afficher tout les MdP",
+            text=LABEL_SHOW_ALL,
             image=None,
             command=self.toggle_all_passwords,
             width=150,
@@ -1143,10 +1160,10 @@ class PassManagerApp(ctk.CTk):
 
         if self.show_all_passwords:
             self.visible_password_ids = {pwd_id for pwd_id, *_ in passwords}
-            new_text = "Masquer tout les MdP"
+            new_text = "Masquer tous les MdP"
         else:
             self.visible_password_ids = set()
-            new_text = "Afficher tout les MdP"
+            new_text = LABEL_SHOW_ALL
 
         self.toggle_all_button.configure(text=new_text, image=None)
 
@@ -1179,7 +1196,7 @@ class PassManagerApp(ctk.CTk):
             ),
         )
         self.gen_length_slider.pack(pady=5, padx=20, fill="x")
-        self.gen_length_label = ctk.CTkLabel(toplevel, text=f"Longueur: 16", width=20)
+        self.gen_length_label = ctk.CTkLabel(toplevel, text="Longueur: 16", width=20)
         self.gen_length_label.pack(pady=5)
 
         ctk.CTkLabel(toplevel, text="Options de Complexité:", font=("Arial", 14)).pack(
@@ -1532,7 +1549,7 @@ class PassManagerApp(ctk.CTk):
                 if current_clipboard == copied_text:
                     # Effacer le presse-papier en le remplaçant par une chaîne vide
                     pyperclip.copy("")
-            except:
+            except Exception:
                 # En cas d'erreur, ne rien faire
                 pass
         
@@ -1560,14 +1577,14 @@ class PassManagerApp(ctk.CTk):
                 self.pm.update_password(self.edit_id, site, username, password, note)
                 self._force_dialog_on_top(
                     messagebox.showinfo,
-                    "Succès",
+                    TITLE_SUCCESS,
                     "Mot de passe et Note modifiés avec succès !",
                 )
             else:
                 self.pm.add_password(site, username, password, note)
                 self._force_dialog_on_top(
                     messagebox.showinfo,
-                    "Succès",
+                    TITLE_SUCCESS,
                     "Mot de passe et Note ajoutés avec succès !",
                 )
 
@@ -1591,7 +1608,7 @@ class PassManagerApp(ctk.CTk):
             try:
                 self.pm.delete_password(password_id)
                 self._force_dialog_on_top(
-                    messagebox.showinfo, "Succès", "Mot de passe et Note supprimés"
+                    messagebox.showinfo, TITLE_SUCCESS, "Mot de passe et Note supprimés"
                 )
 
                 if password_id in self.visible_password_ids:
@@ -1620,27 +1637,9 @@ class PassManagerApp(ctk.CTk):
             return
 
         try:
-            with open(file_path, newline="", encoding="utf-8-sig") as f:
-                reader = csv.DictReader(f)
-                raw_headers = reader.fieldnames or []
-                norm = lambda s: s.strip().lower()
-                lc_headers = [norm(h) for h in raw_headers]
-                rows = [{norm(k): v for k, v in row.items()} for row in reader]
-
-            if "login_username" in lc_headers:
-                site_col, user_col, pwd_col, note_col, type_col = (
-                    "name", "login_uri", "login_username", "login_password", "notes",
-                )
-                type_col = "type"
-                fmt_name = "Bitwarden"
-            elif "username" in lc_headers and ("url" in lc_headers or "login_uri" in lc_headers):
-                site_col = "name" if "name" in lc_headers else "url"
-                user_col = "username"
-                pwd_col = "password"
-                type_col = None
-                note_col = "note" if "note" in lc_headers else None
-                fmt_name = "Chrome/Edge/Firefox/PassManager"
-            else:
+            raw_headers, rows = self._read_csv(file_path)
+            fmt = self._detect_csv_format([h.strip().lower() for h in raw_headers])
+            if fmt is None:
                 self._force_dialog_on_top(
                     messagebox.showerror,
                     "Format non reconnu",
@@ -1648,51 +1647,17 @@ class PassManagerApp(ctk.CTk):
                 )
                 return
 
-            imported = 0
-            skip_site = skip_user = skip_pwd = skip_type = 0
-            for row in rows:
-                if type_col and row.get(type_col, "").strip().lower() != "login":
-                    skip_type += 1
-                    continue
-
-                site = (row.get(site_col) or row.get("url") or "").strip()
-                username = (row.get(user_col) or "").strip()
-                password = (row.get(pwd_col) or "").strip()
-                note = (row.get(note_col) or "").strip() if note_col else ""
-
-                if not site:
-                    skip_site += 1
-                    continue
-                if not username:
-                    skip_user += 1
-                    continue
-                if not password:
-                    skip_pwd += 1
-                    continue
-
-                self.pm.add_password(site, username, password, note)
-                imported += 1
-
-            skipped = skip_site + skip_user + skip_pwd + skip_type
-            reason_parts = []
-            if skip_type:
-                reason_parts.append(f"{skip_type} non-login")
-            if skip_site:
-                reason_parts.append(f"{skip_site} site vide")
-            if skip_user:
-                reason_parts.append(f"{skip_user} utilisateur vide")
-            if skip_pwd:
-                reason_parts.append(f"{skip_pwd} mot de passe vide")
-            reason_str = ", ".join(reason_parts) if reason_parts else "aucune"
+            imported, skipped = self._import_csv_rows(rows, fmt)
+            reason_str = ", ".join(f"{count} {reason}" for reason, count in skipped.items())
 
             self.refresh_password_list()
             self._force_dialog_on_top(
                 messagebox.showinfo,
                 "Import terminé",
-                f"Format détecté : {fmt_name}\n"
+                f"Format détecté : {fmt.label}\n"
                 f"{len(rows)} ligne(s) dans le fichier\n"
                 f"{imported} entrée(s) importée(s)\n"
-                f"{skipped} ignorée(s) : {reason_str}",
+                f"{sum(skipped.values())} ignorée(s) : {reason_str or 'aucune'}",
             )
 
         except Exception as e:
@@ -1701,6 +1666,64 @@ class PassManagerApp(ctk.CTk):
                 "Erreur d'importation",
                 f"Échec de l'importation : {str(e)}",
             )
+
+    @staticmethod
+    def _read_csv(file_path):
+        """Retourne (en-têtes bruts, lignes indexées par en-tête normalisé)."""
+        with open(file_path, newline="", encoding="utf-8-sig") as f:
+            reader = csv.DictReader(f)
+            raw_headers = reader.fieldnames or []
+            rows = [{k.strip().lower(): v for k, v in row.items()} for row in reader]
+        return raw_headers, rows
+
+    @staticmethod
+    def _detect_csv_format(headers):
+        """Retourne le format correspondant aux en-têtes, ou None s'il est inconnu."""
+        if "login_username" in headers:
+            return CsvFormat("Bitwarden", "name", "login_username", "login_password", "notes", "type")
+        if "username" in headers and ("url" in headers or "login_uri" in headers):
+            return CsvFormat(
+                "Chrome/Edge/Firefox/PassManager",
+                "name" if "name" in headers else "url",
+                "username",
+                "password",
+                "note" if "note" in headers else None,
+                None,
+            )
+        return None
+
+    @staticmethod
+    def _parse_csv_row(row, fmt):
+        """Retourne (champs, None) si la ligne est importable, sinon (None, motif du rejet)."""
+        def value(column):
+            return (row.get(column) or "").strip()
+
+        if fmt.type_col and value(fmt.type_col).lower() != "login":
+            return None, "non-login"
+        site = value(fmt.site_col) or value("url")
+        username = value(fmt.user_col)
+        secret = value(fmt.secret_col)
+        if not site:
+            return None, "site vide"
+        if not username:
+            return None, "utilisateur vide"
+        if not secret:
+            return None, "mot de passe vide"
+        note = value(fmt.note_col) if fmt.note_col else ""
+        return (site, username, secret, note), None
+
+    def _import_csv_rows(self, rows, fmt):
+        """Enregistre les lignes valides. Retourne (nombre importé, rejets par motif)."""
+        imported = 0
+        skipped = Counter()
+        for row in rows:
+            fields, reason = self._parse_csv_row(row, fmt)
+            if fields is None:
+                skipped[reason] += 1
+                continue
+            self.pm.add_password(*fields)
+            imported += 1
+        return imported, skipped
 
     def export_passwords_to_file(self):
         """Déchiffre et exporte tous les mots de passe vers un fichier choisi."""
@@ -1926,7 +1949,7 @@ Usage: Non-commercial uniquement
 
         current_password = self._force_dialog_on_top(
             simpledialog.askstring,
-            "Changer le Mot de Passe Maître",
+            TITLE_CHANGE_MASTER,
             "MOT DE PASSE MAÎTRE ACTUEL",
             show="*",
         )
@@ -1943,7 +1966,7 @@ Usage: Non-commercial uniquement
 
         new_password = self._force_dialog_on_top(
             simpledialog.askstring,
-            "Changer le Mot de Passe Maître",
+            TITLE_CHANGE_MASTER,
             "NOUVEAU MOT DE PASSE MAÎTRE (min 8 car.)",
             show="*",
         )
@@ -1952,7 +1975,7 @@ Usage: Non-commercial uniquement
 
         confirm_password = self._force_dialog_on_top(
             simpledialog.askstring,
-            "Changer le Mot de Passe Maître",
+            TITLE_CHANGE_MASTER,
             "Confirmez le NOUVEAU MOT DE PASSE MAÎTRE",
             show="*",
         )
@@ -1968,7 +1991,7 @@ Usage: Non-commercial uniquement
             self.pm.change_master_password(current_password, new_password)
             self._force_dialog_on_top(
                 messagebox.showinfo,
-                "Succès",
+                TITLE_SUCCESS,
                 "Mot de passe Maître changé, données rechiffrées : reconnectez-vous avec le nouveau mot de passe.",
             )
             self.logout(auto=True)
@@ -2065,7 +2088,7 @@ Usage: Non-commercial uniquement
 
         info_widgets = (info_container, site_label, user_label, pwd_note_frame, password_label, note_label, age_label)
         for widget in info_widgets:
-            widget.bind("<Button-1>", on_info_click)
+            widget.bind(CLICK_EVENT, on_info_click)
             widget.bind("<Enter>", on_info_enter)
             widget.bind("<Leave>", on_info_leave)
 
@@ -2088,7 +2111,7 @@ Usage: Non-commercial uniquement
                     password_label.configure(text="❌ Erreur Pwd", text_color=PALETTE["TEXT_ERROR"])
                 show_btn.configure(text=self._icon("eye_slash"))
             self.show_all_passwords = False
-            self.toggle_all_button.configure(text="Afficher tout les MdP", image=None)
+            self.toggle_all_button.configure(text=LABEL_SHOW_ALL, image=None)
 
         show_btn = ctk.CTkButton(button_frame,
                                   text=self._icon("eye_slash") if is_visible else self._icon("eye"),
